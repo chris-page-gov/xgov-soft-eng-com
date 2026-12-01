@@ -117,7 +117,8 @@ def verify(data,archive_hash,archive_bytes,checksums=None):
         require(len(org_index) == len(org_rows) and all(row.get('visibility') == 'public' for row in org_rows)
                 and len(data[PREFIX+org_receipt['path']]) == org_receipt['bytes'],
                 'GitHub organisation source contains duplicate or non-public rows, or differs from its byte binding')
-    require(set(feed_index) | set(org_index) == {row['url'].casefold() for row in records},
+    source_urls = set(feed_index) | set(org_index)
+    require(len(source_urls) == len(records) and source_urls == {row['url'].casefold() for row in records},
             'Runtime records differ from complete source inventory')
     for record in records:
         key = record['url'].casefold()
@@ -242,7 +243,7 @@ def verify(data,archive_hash,archive_bytes,checksums=None):
         require(evidence.get('extraction_note','').find('not represented as a byte slice')>=0,'Walkthrough does not qualify its extracted-row digest as a derived hash')
         checks.append(CASE_IDS[12])
     else:
-        untested.append('notification walkthrough applies only to the pinned 29 October publication source set')
+        untested.append('historical notification comparison applies to the pinned 29 October publication source set')
     specs=generated('data/facet-definitions.json')['facets'];facets=generated('data/facets.json');search=generated('data/search/manifest.json');indexes={}
     for spec in specs:
         wanted=collections.defaultdict(list)

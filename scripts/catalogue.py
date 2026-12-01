@@ -346,7 +346,8 @@ def build(root, output, receipt, previous=None, inputs_root=None):
         if digest(quality_bytes)!=quality_receipt["sha256"]:raise ValueError("SBOM quality source checksum mismatch")
         quality_report=json.loads(quality_bytes);quality_index=facet_tools.quality_rows(quality_report)
     facet_specs=read(root/"config/facets.json")["facets"]
-    facet_observed = max(parse_date(item["retrieved_at"]) for item in (receipt, quality_receipt, org_receipt) if item)
+    community_facet_date = max(parse_date(item["retrieved_at"]) for item in (receipt, quality_receipt) if item)
+    organisation_facet_date = parse_date(org_receipt["retrieved_at"]) if org_receipt else None
     history_index=read(inputs_root/'source/history/index.json') if (inputs_root/'source/history/index.json').exists() else {'repositories':{}}
     history_sources=[]
     for item in history_index['repositories'].values():
@@ -462,7 +463,8 @@ def build(root, output, receipt, previous=None, inputs_root=None):
         rec["sbom"] = "present" if row.get("sbom") else "not-reported"
         rec["content_types"]=[h["id"] for h in matches["content_types"]] or ["unclassified"]
         quality_row=quality_index.get(identity.casefold())
-        rec.update(facet_tools.analysis_values(rec,quality_row,facet_observed,quality_report["generatedAt"] if quality_report else None))
+        facet_date = organisation_facet_date if from_organisation else community_facet_date
+        rec.update(facet_tools.analysis_values(rec,quality_row,facet_date,quality_report["generatedAt"] if quality_report else None))
         rec["sbom_quality"]={"counts":quality_row,"generated_at":quality_report["generatedAt"],"source":quality_receipt} if quality_row else None
         rec['history_coverage']=history_item['state'] if history_item else 'not-collected'
         rec['historical_contributors']=[a['login'] for a in activity['contributors'] if a.get('login') and a['historical_reported_commits']] if activity else []
