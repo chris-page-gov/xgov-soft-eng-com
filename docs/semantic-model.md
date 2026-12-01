@@ -38,7 +38,8 @@ UTF-8 JSON with unescaped Unicode and a final newline. The primary feed hash
 covers exact download bytes. For supplement-only records, the evidence points
 to row positions and the SHA-256 of the frozen canonical metadata extracted
 from the public GitHub organisation listing. Its RDF source entity carries
-its own URL and observation date. Missing fields remain explicit.
+its own URL and observation date. Push age uses the source observation for
+the relevant set of records. Missing fields remain explicit.
 
 Independent assurance validates every assertion with Draft 2020-12 JSON
 Schema, compares RDF reification with runtime rows and parses every JSON-LD

@@ -11,7 +11,8 @@ daily dataset snapshots have separate identifiers.
 - Include public `gds-dtx` repositories in catalogue search and contributor
   history through a separately dated and checksummed GitHub metadata source.
   The first capture contains 35 repositories, including archived repositories
-  and a fork.
+  and a fork. Push-age filters use the observation date of the source for
+  each set of records.
 
 - An OKF core 0.3 taxonomy projection with all 47 typed Markdown concepts,
   complete source-bound frontmatter and body, explicit stable semantic routes,
