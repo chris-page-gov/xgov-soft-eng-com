@@ -4,6 +4,7 @@ import errno
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -38,10 +39,14 @@ class CatalogueTests(unittest.TestCase):
         config = {"github_organisation": "examplegov", "max_bytes": 10000, "timeout_seconds": 5}
         pages = [response_for(1, [other], '<https://api.github.com/elsewhere>; rel="next"'),
                  response_for(2, [item])]
-        with patch.object(c.urllib.request, "urlopen", side_effect=pages) as request:
+        with patch.dict(os.environ, {"GH_TOKEN": "synthetic-job-token"}), patch.object(
+                c.urllib.request, "urlopen", side_effect=pages) as request:
             inventory, receipt, raw = c.fetch_organisation_inventory(Path.cwd(), config, None)
         self.assertEqual([call.args[0].full_url for call in request.call_args_list],
                          [f"{url}&page=1", f"{url}&page=2"])
+        self.assertTrue(all(call.args[0].unredirected_hdrs["Authorization"] == "Bearer synthetic-job-token"
+                            and "Authorization" not in call.args[0].headers
+                            for call in request.call_args_list))
         self.assertEqual([(row["name"], positions) for row, positions in inventory],
                          [("accessible-forms", [0]), ("shared-forms", [1])])
         self.assertEqual(receipt["sha256"], c.digest(raw))
@@ -49,6 +54,7 @@ class CatalogueTests(unittest.TestCase):
         self.assertEqual(first["openIssuesAndPullRequestsCount"], 2)
         self.assertNotIn("openIssuesCount", first)
         self.assertNotIn(b"omit", raw)
+        self.assertNotIn(b"synthetic-job-token", raw)
         for invalid in ({**item, "private": True}, {**item, "visibility": "internal"}):
             with patch.object(c.urllib.request, "urlopen", return_value=response_for(1, [invalid])):
                 with self.assertRaisesRegex(ValueError, "non-public"):

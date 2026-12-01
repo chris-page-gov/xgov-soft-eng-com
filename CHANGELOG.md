@@ -115,6 +115,9 @@ daily dataset snapshots have separate identifiers.
 
 ### Fixed
 
+- Use the existing GitHub Actions token for organisation metadata requests
+  to avoid the shared anonymous rate limit on hosted runners.
+
 - Bind the Notify walkthrough in a refreshed catalogue to that build's
   candidate source receipt. Keep the historical comparison and archive citation
   in reproductions of the pinned 29 October source.

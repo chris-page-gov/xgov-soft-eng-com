@@ -179,12 +179,15 @@ def fetch_organisation_inventory(root, cfg, old):
         "forks_count": "forksCount", "open_issues_count": "openIssuesAndPullRequestsCount",
     }
     rows = []
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     for page in range(1, 11):
         url = f"{source_url}&page={page}"
         request = urllib.request.Request(url, headers={
             "User-Agent": "xgov-software-okf/0.1 (public metadata research)",
             "Accept": "application/vnd.github+json",
         })
+        if token:
+            request.add_unredirected_header("Authorization", "Bearer " + token)
         with urllib.request.urlopen(request, timeout=cfg["timeout_seconds"]) as response:
             max_bytes = min(cfg["max_bytes"], 5_000_000)
             raw = response.read(max_bytes + 1)
