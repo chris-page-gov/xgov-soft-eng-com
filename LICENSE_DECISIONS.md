@@ -13,7 +13,7 @@ notice for frozen metadata and copied source evidence. Per-repository licences
 are unverified source metadata. Missing licences and NOASSERTION stay
 unresolved; public availability alone does not establish reuse permission.
 
-The `gds-dtx` supplement uses the credential-free, public-only
+The `gds-dtx` supplement uses the public-only
 [GitHub REST organisation listing](https://docs.github.com/en/rest/repos/repos#list-organization-repositories)
 under the [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).
 It retains a limited set of public catalogue fields for identification,

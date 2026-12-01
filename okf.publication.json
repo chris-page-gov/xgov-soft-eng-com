@@ -122,7 +122,7 @@
           "history"
         ],
         "limitations": [
-          "Public organisation listing with bounded pagination and no credential.",
+          "Public organisation listing with bounded pagination and the existing GitHub job token when available.",
           "No repository contents or SBOMs are acquired."
         ]
       },

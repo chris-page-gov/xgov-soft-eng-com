@@ -3,7 +3,9 @@
 Use uv run --locked python scripts/catalogue.py build for an offline build.
 Use refresh for an explicit download of the community HTTPS feed and the
 configured public GitHub organisation inventory.
-No credential or model API is needed for catalogue acquisition or generation.
+Local refresh can access the public sources without credentials. GitHub
+Actions uses its existing job token for the organisation listing to avoid
+the shared anonymous rate limit.
 
 Refresh rejects unsafe identities/types/paths, conflicting duplicates,
 responses over 100 MB, fewer than 1,000 records, and removal of more than 20%
