@@ -34,9 +34,12 @@ No numeric confidence is invented. Hosting account is not verified service owner
 
 Evidence includes source URL, frozen path and SHA-256, zero-based source rows,
 source field and canonical value hash. Value hashing uses sorted-key compact
-UTF-8 JSON with unescaped Unicode and a final newline. Raw hashes cover exact
-download bytes. The producer retains sparse and optional source fields in the
-frozen source, rather than pretending they are complete.
+UTF-8 JSON with unescaped Unicode and a final newline. The primary feed hash
+covers exact download bytes. For supplement-only records, the evidence points
+to row positions and the SHA-256 of the frozen canonical metadata extracted
+from the public GitHub organisation listing. Its RDF source entity carries
+its own URL and observation date. Push age uses the source observation for
+the relevant set of records. Missing fields remain explicit.
 
 Independent assurance validates every assertion with Draft 2020-12 JSON
 Schema, compares RDF reification with runtime rows and parses every JSON-LD
@@ -92,5 +95,7 @@ the frozen feed hash. The semantic manifest `build_id` identifies the complete
 bundle, while `source_snapshot_iri` identifies only the frozen repository feed;
 its legacy `snapshot` field keeps that same source IRI for compatibility.
 History and SBOM-quality entities retain content hashes and an explicit
-sourceKind. Repository `source_metrics` expose the exact reported
-stargazersCount, forksCount and openIssuesCount, without assigning quality.
+sourceKind. Repository `source_metrics` expose reported stars and forks.
+The community feed provides `openIssuesCount`. The GitHub REST inventory
+provides `openIssuesAndPullRequestsCount`, which counts both open issues and
+open pull requests.

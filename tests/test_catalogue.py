@@ -2,6 +2,8 @@ import copy
 import datetime as dt
 import errno
 import importlib.util
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -16,6 +18,49 @@ def fixture():
 
 
 class CatalogueTests(unittest.TestCase):
+    def test_organisation_fetch_paginates_and_keeps_only_public_catalogue_fields(self):
+        url = c.organisation_source_url("examplegov")
+        item = {"owner": {"login": "ExampleGov", "private_field": "omit"},
+                "name": "accessible-forms", "full_name": "ExampleGov/accessible-forms",
+                "html_url": "https://github.com/ExampleGov/accessible-forms", "visibility": "public",
+                "private": False, "fork": False, "archived": True, "description": None, "language": None,
+                "created_at": None, "updated_at": None, "pushed_at": None, "stargazers_count": 1,
+                "forks_count": 0, "open_issues_count": 2, "license": None, "extra": "omit"}
+        other = {**item, "name": "shared-forms", "full_name": "ExampleGov/shared-forms",
+                 "html_url": "https://github.com/ExampleGov/shared-forms", "fork": True}
+
+        def response_for(page, entries, link=""):
+            response = io.BytesIO(c.encoded(entries))
+            response.geturl = lambda: f"{url}&page={page}"
+            response.headers = {"Link": link}
+            return response
+
+        config = {"github_organisation": "examplegov", "max_bytes": 10000, "timeout_seconds": 5}
+        pages = [response_for(1, [other], '<https://api.github.com/elsewhere>; rel="next"'),
+                 response_for(2, [item])]
+        with patch.object(c.urllib.request, "urlopen", side_effect=pages) as request:
+            inventory, receipt, raw = c.fetch_organisation_inventory(Path.cwd(), config, None)
+        self.assertEqual([call.args[0].full_url for call in request.call_args_list],
+                         [f"{url}&page=1", f"{url}&page=2"])
+        self.assertEqual([(row["name"], positions) for row, positions in inventory],
+                         [("accessible-forms", [0]), ("shared-forms", [1])])
+        self.assertEqual(receipt["sha256"], c.digest(raw))
+        first = json.loads(raw)[0]
+        self.assertEqual(first["openIssuesAndPullRequestsCount"], 2)
+        self.assertNotIn("openIssuesCount", first)
+        self.assertNotIn(b"omit", raw)
+        for invalid in ({**item, "private": True}, {**item, "visibility": "internal"}):
+            with patch.object(c.urllib.request, "urlopen", return_value=response_for(1, [invalid])):
+                with self.assertRaisesRegex(ValueError, "non-public"):
+                    c.fetch_organisation_inventory(Path.cwd(), config, None)
+
+    def test_community_row_wins_shared_identity_and_supplement_keeps_its_own_index(self):
+        community = {**fixture(), "sbom": "sbom/ExampleGov/accessible-forms.json.gz"}
+        shared = {"url": community["url"].lower()}
+        supplemental = {"url": "https://github.com/ExampleGov/shared-forms"}
+        self.assertEqual(c.combine_inventory([(community, [0, 2])], [(shared, [0]), (supplemental, [1])]),
+                         [(community, [0, 2], False), (supplemental, [1], True)])
+
     def test_identical_duplicates_retain_both_source_rows(self):
         row=fixture();unique,duplicates=c.validate_source([row,copy.deepcopy(row)])
         self.assertEqual(len(unique),1);self.assertEqual(unique[0][1],[0,1]);self.assertEqual(len(duplicates),1)

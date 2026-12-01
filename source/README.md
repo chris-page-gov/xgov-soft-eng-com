@@ -2,6 +2,12 @@
 
 - current.json identifies the admitted public feed and exact original receipt.
   snapshots/<sha256>.json preserves the downloaded bytes.
+- github-organisations/<sha256>.json stores the allowlisted repository metadata
+  from the public GitHub REST organisation listing. The `github-organisation`
+  supplement in current.json records the endpoint, retrieval date, byte count
+  and SHA-256 of those canonical JSON bytes. The first `gds-dtx` observation on
+  1 December 2026 contains 35 public repositories, including 2 archived
+  repositories and 1 fork.
 - security-helper-inventory.json records the dated review of nine public
   repositories, workflow/manifests and open issues on 28 October 2026.
   Titles are verbatim identifiers; bodies/contact details are not republished.
@@ -10,8 +16,11 @@
   each with URL, retrieval date and SHA-256. A sample cannot establish estate
   coverage, applicability or vulnerability status.
 
-The repository feed controls catalogue records. GitHub code/issues and the
-resources website support research and are not silently merged into it.
+The community feed supplies the primary catalogue records. The public
+`gds-dtx` inventory fills gaps by case-insensitive GitHub repository URL.
+When both sources list a repository, the catalogue uses the community row
+and its evidence, including any reported SBOM path. GitHub code, issue bodies
+and the community resources website sit outside this intake.
 The issue inventory is a dated review, not a live mirror or a statement that
 there are no private security reports. See LICENSE_DECISIONS.md.
 

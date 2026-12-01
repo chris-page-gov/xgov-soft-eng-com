@@ -35,6 +35,8 @@ DCAT = "http://www.w3.org/ns/dcat#"
 DCT = "http://purl.org/dc/terms/"
 PROFILE = "https://github.com/chris-page-gov/xgov-soft-eng-com/blob/main/profiles/xgov-software/v2/index.md"
 SCHEMES=("domains","capabilities","content_types")
+GITHUB_TERMS = "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service"
+ORGANISATION_SUPPLEMENT = "github-organisation"
 
 
 def encoded(value):
@@ -78,7 +80,7 @@ def ref(value):
     return {"@id": value}
 
 
-def validate_source(rows):
+def validate_source(rows, open_work_field="openIssuesCount"):
     if not isinstance(rows, list) or not rows:
         raise ValueError("Source must be a non-empty JSON array")
     groups = collections.defaultdict(list)
@@ -107,7 +109,7 @@ def validate_source(rows):
         for key in ("createdAt", "updatedAt", "pushedAt"):
             if row.get(key) is not None:
                 parse_date(row[key])
-        for key in ("stargazersCount", "forksCount", "openIssuesCount"):
+        for key in ("stargazersCount", "forksCount", open_work_field):
             if type(row.get(key)) is not int or row[key] < 0:
                 raise ValueError(f"Row {pos}: invalid {key}")
         sbom = row.get("sbom")
@@ -130,6 +132,97 @@ def parse_date(value):
     if stamp.tzinfo is None:
         raise ValueError("Timestamp requires a timezone")
     return stamp
+
+
+def organisation_source_url(owner):
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", owner):
+        raise ValueError("Invalid configured GitHub organisation")
+    return f"https://api.github.com/orgs/{owner}/repos?type=public&sort=full_name&direction=asc&per_page=100"
+
+
+def organisation_inventory(rows, owner):
+    unique, duplicates = validate_source(rows, open_work_field="openIssuesAndPullRequestsCount")
+    if duplicates or any(row["owner"].casefold() != owner or row.get("visibility") != "public"
+                         or type(row.get("isFork")) is not bool or "sbom" in row or "openIssuesCount" in row
+                         for row, _ in unique):
+        raise ValueError("Unexpected organisation, visibility, fork status, SBOM or duplicate in GitHub inventory")
+    return unique
+
+
+def combine_inventory(community, organisation):
+    """Retain community evidence for shared identities, including its SBOM fields."""
+    buckets = {row["url"].casefold(): (row, positions, False) for row, positions in community}
+    for row, positions in organisation:
+        buckets.setdefault(row["url"].casefold(), (row, positions, True))
+    return [buckets[key] for key in sorted(buckets)]
+
+
+def load_organisation_inventory(root, receipt, owner):
+    checksum = receipt["sha256"]
+    if (not re.fullmatch(r"[0-9a-f]{64}", checksum)
+            or receipt["path"] != f"source/github-organisations/{checksum}.json"
+            or receipt["url"] != organisation_source_url(owner)):
+        raise ValueError("Invalid GitHub organisation source binding")
+    raw = (root / receipt["path"]).read_bytes()
+    if len(raw) != receipt["bytes"] or digest(raw) != checksum:
+        raise ValueError("GitHub organisation source checksum or byte count mismatch")
+    return organisation_inventory(json.loads(raw), owner)
+
+
+def fetch_organisation_inventory(root, cfg, old):
+    owner = cfg["github_organisation"]
+    source_url = organisation_source_url(owner)
+    field_map = {
+        "description": "description", "language": "language", "archived": "archived",
+        "fork": "isFork", "created_at": "createdAt", "updated_at": "updatedAt",
+        "pushed_at": "pushedAt", "stargazers_count": "stargazersCount",
+        "forks_count": "forksCount", "open_issues_count": "openIssuesAndPullRequestsCount",
+    }
+    rows = []
+    for page in range(1, 11):
+        url = f"{source_url}&page={page}"
+        request = urllib.request.Request(url, headers={
+            "User-Agent": "xgov-software-okf/0.1 (public metadata research)",
+            "Accept": "application/vnd.github+json",
+        })
+        with urllib.request.urlopen(request, timeout=cfg["timeout_seconds"]) as response:
+            max_bytes = min(cfg["max_bytes"], 5_000_000)
+            raw = response.read(max_bytes + 1)
+            if response.geturl() != url or len(raw) > max_bytes:
+                raise ValueError("Unexpected GitHub organisation response URL or size")
+            items = json.loads(raw)
+            if not isinstance(items, list) or len(items) > 100:
+                raise ValueError("Unexpected GitHub organisation page")
+            for item in items:
+                if (not isinstance(item, dict) or item.get("visibility") != "public" or item.get("private") is not False
+                        or item["owner"]["login"].casefold() != owner
+                        or item["full_name"] != f"{item['owner']['login']}/{item['name']}"):
+                    raise ValueError("GitHub organisation response contains a non-public or foreign repository")
+                licence = item.get("license")
+                rows.append({"owner": item["owner"]["login"], "name": item["name"], "url": item["html_url"],
+                             "visibility": item["visibility"],
+                             "license": {"name": licence["name"], "spdxId": licence["spdx_id"]} if licence else None,
+                             **{field: item[key] for key, field in field_map.items()}})
+            if 'rel="next"' not in response.headers.get("Link", ""):
+                break
+    else:
+        raise ValueError("GitHub organisation inventory exceeds the page limit")
+    rows.sort(key=lambda row: row["url"].casefold())
+    inventory = organisation_inventory(rows, owner)
+    raw = encoded(rows)
+    checksum = digest(raw)
+    if old:
+        if checksum == old["sha256"]:
+            load_organisation_inventory(root, old, owner)
+            return inventory, old, raw
+        prior = load_organisation_inventory(root, old, owner)
+        current_urls = {row["url"].casefold() for row, _ in inventory}
+        removed = {row["url"].casefold() for row, _ in prior} - current_urls
+        if len(removed) / len(prior) > cfg["maximum_removal_fraction"]:
+            raise ValueError("Large GitHub organisation inventory removal requires curator review")
+    receipt = {"path": f"source/github-organisations/{checksum}.json", "url": source_url,
+               "sha256": checksum, "bytes": len(raw), "retrieved_at": now()}
+    return inventory, receipt, raw
 
 
 def classify(row, taxonomy):
@@ -241,7 +334,10 @@ def build(root, output, receipt, previous=None, inputs_root=None):
     if digest(raw_bytes) != receipt["sha256"]:
         raise ValueError("Frozen source checksum mismatch")
     rows = json.loads(raw_bytes)
-    unique, duplicates = validate_source(rows)
+    community, duplicates = validate_source(rows)
+    org_receipt = receipt.get("supplements", {}).get(ORGANISATION_SUPPLEMENT)
+    organisation = load_organisation_inventory(inputs_root, org_receipt, cfg["github_organisation"]) if org_receipt else []
+    unique = combine_inventory(community, organisation)
     observed, snapshot = receipt["retrieved_at"], NS + "snapshot:" + receipt["sha256"]
     quality_receipt=receipt.get("supplements",{}).get("sbom-quality")
     quality_report=None;quality_index={}
@@ -250,7 +346,8 @@ def build(root, output, receipt, previous=None, inputs_root=None):
         if digest(quality_bytes)!=quality_receipt["sha256"]:raise ValueError("SBOM quality source checksum mismatch")
         quality_report=json.loads(quality_bytes);quality_index=facet_tools.quality_rows(quality_report)
     facet_specs=read(root/"config/facets.json")["facets"]
-    facet_observed=max(parse_date(observed),parse_date(quality_receipt["retrieved_at"]) if quality_receipt else parse_date(observed))
+    community_facet_date = max(parse_date(item["retrieved_at"]) for item in (receipt, quality_receipt) if item)
+    organisation_facet_date = parse_date(org_receipt["retrieved_at"]) if org_receipt else None
     history_index=read(inputs_root/'source/history/index.json') if (inputs_root/'source/history/index.json').exists() else {'repositories':{}}
     history_sources=[]
     for item in history_index['repositories'].values():
@@ -268,7 +365,8 @@ def build(root, output, receipt, previous=None, inputs_root=None):
     record_nodes, records, edges, concepts, facets = [], [], [], {}, collections.defaultdict(collections.Counter)
     counts = collections.Counter()
     source_licence = cfg["source_licence"]
-    rights = {"source": source_licence, "assertion": "Source repository reports MIT; repository licences are separate and unverified. No assurance of reuse permission."}
+    community_rights = {"source": source_licence, "assertion": "Source repository reports MIT; repository licences are separate and unverified. No assurance of reuse permission."}
+    organisation_rights = {"source": GITHUB_TERMS, "assertion": "Public GitHub metadata; repository licences are separately reported and unverified."}
     predicates = {
         "account": (NS + "hostingAccount", "hosted under account", "hosts repository", "owner"),
         "language": (SCHEMA + "programmingLanguage", "reports primary language", "reported primary language of", "language"),
@@ -292,7 +390,13 @@ def build(root, output, receipt, previous=None, inputs_root=None):
             node = concepts[iri(scheme, rule['id'])]
             node[NS + 'coreRole'] = 'concept'
             node[NS + 'frontmatter'] = {'@value': okf_core.frontmatter(scheme, rule, node['@id'], taxonomy_sha256, taxonomy_index), '@type': okf_core.RDF_JSON}
-    for row, positions in unique:
+    for row, positions, from_organisation in unique:
+        record_receipt = org_receipt if from_organisation else receipt
+        source_hash = record_receipt["sha256"]
+        source_snapshot = NS + "snapshot:" + source_hash
+        source_observed = record_receipt["retrieved_at"]
+        source_url = org_receipt["url"] if from_organisation else cfg["source_url"]
+        rights = organisation_rights if from_organisation else community_rights
         identity = row["owner"] + "/" + row["name"]
         ri, rr = iri("repository", identity), route("repositories", identity)
         matches = classify(row, tax)
@@ -301,10 +405,12 @@ def build(root, output, receipt, previous=None, inputs_root=None):
         activity=history_observation.get('profile') if history_observation else None
         actor_evidence={}
         licence = (row.get("license") or {}).get("spdxId") or "unknown"
-        n = {"@id": ri, "@type": NS + "Repository", SCHEMA + "name": identity, SCHEMA + "codeRepository": ref(row["url"]), PROV + "wasDerivedFrom": ref(snapshot), NS + "route": rr, NS + "coreRole": "extension", NS + "archived": row["archived"], NS + "isFork": row.get("isFork"), NS + "sourceRows": positions}
+        n = {"@id": ri, "@type": NS + "Repository", SCHEMA + "name": identity, SCHEMA + "codeRepository": ref(row["url"]), PROV + "wasDerivedFrom": ref(source_snapshot), NS + "route": rr, NS + "coreRole": "extension", NS + "archived": row["archived"], NS + "isFork": row.get("isFork"), NS + "sourceRows": positions}
         if row.get("description"):
             n[SCHEMA + "description"] = row["description"]
-        for source_key, target_key in (("createdAt", "created"), ("updatedAt", "metadataUpdated"), ("pushedAt", "codePushed"), ("stargazersCount", "stars"), ("forksCount", "forks"), ("openIssuesCount", "openIssues")):
+        open_work_field = "openIssuesAndPullRequestsCount" if from_organisation else "openIssuesCount"
+        open_work_predicate = "openIssuesAndPullRequests" if from_organisation else "openIssues"
+        for source_key, target_key in (("createdAt", "created"), ("updatedAt", "metadataUpdated"), ("pushedAt", "codePushed"), ("stargazersCount", "stars"), ("forksCount", "forks"), (open_work_field, open_work_predicate)):
             n[NS + target_key] = row.get(source_key)
         related = [("account", row["owner"], row["owner"], [])]
         if row.get("language"):
@@ -336,8 +442,8 @@ def build(root, output, receipt, previous=None, inputs_root=None):
             status = "inferred" if inferred else "normalized"
             assertion_id = NS + "assertion:" + digest([ri, pred, target])
             evidence_value = {k: row.get(k) for k in ("name", "description")} if inferred else row.get(field)
-            evidence = {"url": cfg["source_url"], "source_artifact": receipt["path"], "source_sha256": receipt["sha256"], "rows": positions, "source_field": field, "source_value_sha256": digest(evidence_value), "matched_terms": terms}
-            edge = {"id": assertion_id, "source": rr, "target": tr, "source_iri": ri, "target_iri": target, "predicate": pred, "kind": kind, "label": preferred, "inverse_label": inverse, "assertion_status": status, "assertion_scope": "real-world", "authority": {"class": "derived", "label": "Experimental catalogue projection", "source": cfg["source_url"]}, "derivation": iri("rule", "term-match-v2" if inferred else "source-field-v1"), "observed_at": observed, "evidence": [evidence], "rights": rights, "review_status": "unreviewed" if inferred else "source-reported-not-independently-verified"}
+            evidence = {"url": source_url, "source_artifact": record_receipt["path"], "source_sha256": source_hash, "rows": positions, "source_field": field, "source_value_sha256": digest(evidence_value), "matched_terms": terms}
+            edge = {"id": assertion_id, "source": rr, "target": tr, "source_iri": ri, "target_iri": target, "predicate": pred, "kind": kind, "label": preferred, "inverse_label": inverse, "assertion_status": status, "assertion_scope": "real-world", "authority": {"class": "derived", "label": "Experimental catalogue projection", "source": source_url}, "derivation": iri("rule", "term-match-v2" if inferred else "source-field-v1"), "observed_at": source_observed, "evidence": [evidence], "rights": rights, "review_status": "unreviewed" if inferred else "source-reported-not-independently-verified"}
             if (kind,value) in actor_evidence:
                 position,actor=actor_evidence[(kind,value)]
                 edge['authority']['source']=history_observation['source_url'];edge['observed_at']=history_observation['observed_at']
@@ -349,24 +455,27 @@ def build(root, output, receipt, previous=None, inputs_root=None):
             n.setdefault(pred, []).append(ref(target))
         domains = [h["id"] for h in matches["domains"]] or ["unclassified"]
         capabilities = [h["id"] for h in matches["capabilities"]] or ["unclassified"]
-        rec = {"id": ri, "name": identity.casefold(), "title": identity, "route": rr, "concept_id": rr, "record_type": "Repository", "type": "Repository", "core_role": "extension", "publisher": row["owner"].casefold(), "publisher_title": row["owner"], "publisher_concept_id": route("account", row["owner"]), "notes": row.get("description") or "", "description": row.get("description") or "", "url": row["url"], "open": rr, "resource": row["url"], "resource_count": 0, "formats": [row["language"]] if row.get("language") else [], "language": row.get("language") or "unknown", "license_id": licence, "license_title": (row.get("license") or {}).get("name") or "Unknown", "license_basis": "source-reported-unverified" if licence not in ("unknown", "NOASSERTION") else "unresolved", "archived": row["archived"], "is_fork": row.get("isFork"), "timestamp": row.get("pushedAt"), "metadata_modified": row.get("updatedAt"), "metadata_created": row.get("createdAt"), "domains": domains, "capabilities": capabilities, "topics": domains, "tags": capabilities, "classification_evidence": matches, "source_rows": positions, "provenance": {"source_sha256": receipt["sha256"], "observed_at": observed, "source_url": cfg["source_url"], "authority": "catalogue-metadata"}, "sbom_url": urllib.parse.urljoin(cfg["source_url"], row["sbom"]) if row.get("sbom") else None, "quality_gaps": [key for key in ("description", "language", "license", "isFork") if row.get(key) in (None, "")], "body": f"# {identity}\n\n{row.get('description') or 'No description supplied.'}\n\nCatalogue metadata only. Classification suggestions are unreviewed. Inspect the source repository before reuse."}
+        rec = {"id": ri, "name": identity.casefold(), "title": identity, "route": rr, "concept_id": rr, "record_type": "Repository", "type": "Repository", "core_role": "extension", "publisher": row["owner"].casefold(), "publisher_title": row["owner"], "publisher_concept_id": route("account", row["owner"]), "notes": row.get("description") or "", "description": row.get("description") or "", "url": row["url"], "open": rr, "resource": row["url"], "resource_count": 0, "formats": [row["language"]] if row.get("language") else [], "language": row.get("language") or "unknown", "license_id": licence, "license_title": (row.get("license") or {}).get("name") or "Unknown", "license_basis": "source-reported-unverified" if licence not in ("unknown", "NOASSERTION") else "unresolved", "archived": row["archived"], "is_fork": row.get("isFork"), "timestamp": row.get("pushedAt"), "metadata_modified": row.get("updatedAt"), "metadata_created": row.get("createdAt"), "domains": domains, "capabilities": capabilities, "topics": domains, "tags": capabilities, "classification_evidence": matches, "source_rows": positions, "provenance": {"source_sha256": source_hash, "observed_at": source_observed, "source_url": source_url, "authority": "catalogue-metadata"}, "sbom_url": urllib.parse.urljoin(cfg["source_url"], row["sbom"]) if row.get("sbom") else None, "quality_gaps": [key for key in ("description", "language", "license", "isFork") if row.get(key) in (None, "")], "body": f"# {identity}\n\n{row.get('description') or 'No description supplied.'}\n\nCatalogue metadata only. Classification suggestions are unreviewed. Inspect the source repository before reuse."}
+        if from_organisation:
+            rec["provenance"]["source_artifact"] = record_receipt["path"]
         records.append(rec)
         record_nodes.append(n)
         rec["sbom"] = "present" if row.get("sbom") else "not-reported"
         rec["content_types"]=[h["id"] for h in matches["content_types"]] or ["unclassified"]
         quality_row=quality_index.get(identity.casefold())
-        rec.update(facet_tools.analysis_values(rec,quality_row,facet_observed,quality_report["generatedAt"] if quality_report else None))
+        facet_date = organisation_facet_date if from_organisation else community_facet_date
+        rec.update(facet_tools.analysis_values(rec,quality_row,facet_date,quality_report["generatedAt"] if quality_report else None))
         rec["sbom_quality"]={"counts":quality_row,"generated_at":quality_report["generatedAt"],"source":quality_receipt} if quality_row else None
         rec['history_coverage']=history_item['state'] if history_item else 'not-collected'
         rec['historical_contributors']=[a['login'] for a in activity['contributors'] if a.get('login') and a['historical_reported_commits']] if activity else []
         rec['recent_contributors']=[a['login'] for a in activity['contributors'] if a.get('login') and a['recent_reported_commits']] if activity else []
-        rec['source_metrics']={key:row[key] for key in ('stargazersCount','forksCount','openIssuesCount')}
+        rec['source_metrics'] = {key: row[key] for key in ("stargazersCount", "forksCount", open_work_field)}
         rec['search_aliases']=sorted({alias for scheme in ('capabilities','content_types') for hit in matches[scheme] for term,aliases in tax.get('term_aliases',{}).items() if any(value in hit['matched_terms'] for value in [term,*aliases]) for alias in [term,*aliases]})
-        rec['history_observation']={**history_item, 'reason_code':history_observation.get('reason_code', 'legacy-empty-successful-response' if history_observation.get('http_status')==200 and not activity else 'source-reported-state'), 'catalogue_source_sha256_at_observation':history_observation.get('catalogue_source_sha256'), 'current_catalogue_source_sha256':receipt['sha256'], 'catalogue_binding':'same-catalogue-source' if history_observation.get('catalogue_source_sha256')==receipt['sha256'] else 'different-or-unrecorded-catalogue-source', 'join_basis':'case-insensitive GitHub owner/repository identity'} if history_item else None
+        rec['history_observation']={**history_item, 'reason_code':history_observation.get('reason_code', 'legacy-empty-successful-response' if history_observation.get('http_status')==200 and not activity else 'source-reported-state'), 'catalogue_source_sha256_at_observation':history_observation.get('catalogue_source_sha256'), 'current_catalogue_source_sha256':source_hash, 'catalogue_binding':'same-catalogue-source' if history_observation.get('catalogue_source_sha256')==source_hash else 'different-or-unrecorded-catalogue-source', 'join_basis':'case-insensitive GitHub owner/repository identity'} if history_item else None
         if activity:
             count=activity['recent_reported_commits'];rec['recent_commit_band']='0' if count==0 else '1-10' if count<=10 else '11-50' if count<=50 else '51-200' if count<=200 else 'over-200'
             rec['churn_availability']=activity['line_count_status'];rec['activity']=explorer_projection.reader_activity(activity)|{'source':rec['history_observation']|{'observed_at':history_observation['observed_at']}}
-            n[PROV+'wasDerivedFrom']=[ref(snapshot),ref(NS+'snapshot:'+history_item['sha256'])]
+            n[PROV+'wasDerivedFrom']=[ref(source_snapshot),ref(NS+'snapshot:'+history_item['sha256'])]
             for key,value in {'reportedRecentCommitCount':activity['recent_reported_commits'],'reportedHistoricalCommitCount':activity['historical_reported_commits'],'activityWindowStart':activity['window']['start'],'activityWindowEndExclusive':activity['window']['end_exclusive'],'activityObservedAt':history_observation['observed_at'],'lineCountStatus':activity['line_count_status']}.items():n[NS+key]=value
             if activity['recent_reported_line_changes'] is not None:n[NS+'reportedRecentLineChanges']=activity['recent_reported_line_changes']
         else:rec.update(recent_commit_band=rec['history_coverage'],churn_availability=rec['history_coverage'],activity=None)
@@ -423,12 +532,21 @@ def build(root, output, receipt, previous=None, inputs_root=None):
     write(output / "semantic/vocabulary.jsonld.gz", {"@graph": list(concepts.values())+definitions})
     write(output / "semantic/catalogue.jsonld", {"@graph": [{"@id": NS + "catalogue", "@type": DCAT + "Catalog", DCT + "title": "Experimental cross-government software catalogue", PROV + "wasDerivedFrom": ref(snapshot)}, {"@id": snapshot, "@type": [DCAT + "Dataset", PROV + "Entity"], DCT + "source": ref(cfg["source_url"]), PROV + "generatedAtTime": observed, NS + "sha256": receipt["sha256"], NS + "httpLastModified": receipt.get("last_modified")}, {"@id": NS + "build:" + build_id, "@type": PROV + "Activity", PROV + "used": ref(snapshot), NS + "inputHashes": {"@value": inputs, "@type": RDF + "JSON"}}]})
     source_graph=read(output/'semantic/catalogue.jsonld')['@graph']
+    if org_receipt:
+        org_source = ref(NS + "snapshot:" + org_receipt["sha256"])
+        source_graph[0][PROV + "wasDerivedFrom"] = [ref(snapshot), org_source]
+        source_graph[2][PROV + "used"] = [ref(snapshot), org_source]
+        source_graph.append({**org_source, "@type": [DCAT + "Dataset", PROV + "Entity"],
+                             DCT + "source": ref(org_receipt["url"]), PROV + "generatedAtTime": org_receipt["retrieved_at"],
+                             NS + "sha256": org_receipt["sha256"], NS + "sourceArtifact": org_receipt["path"],
+                             NS + "sourceKind": ORGANISATION_SUPPLEMENT})
     for extra in ([quality_receipt] if quality_receipt else [])+history_sources:
         source_graph.append({'@id':NS+'snapshot:'+extra['sha256'],'@type':PROV+'Entity',NS+'sha256':extra['sha256'],NS+'sourceArtifact':extra['path'],NS+'sourceKind':'history-observation' if '/history/' in extra['path'] else 'sbom-quality-observation'})
     write(output/'semantic/catalogue.jsonld',{'@graph':source_graph})
     semantic_paths += ["semantic/vocabulary.jsonld.gz", "semantic/catalogue.jsonld"]
     write(output / "semantic/manifest.json", {"profile": PROFILE, "snapshot": snapshot, "source_snapshot_iri":snapshot, "build_id":build_id, "identity_policy":"snapshot is the legacy source-feed IRI; build_id identifies the complete bundle; history observations are separate content-addressed entities", "context_policy": "fully-expanded-IRIs-no-remote-contexts", "shards": [{"path": p, "sha256": digest((output / p).read_bytes()), "bytes": (output/p).stat().st_size, "media_type": "application/ld+json", **({"compression":"gzip"} if p.endswith(".gz") else {})} for p in semantic_paths]})
-    counts.update({"raw_rows": len(rows), "records": len(records), "datasets": len(records), "duplicate_rows": len(rows)-len(records), "organisations": len(facets["publisher"]), "relationships": len(edges), "resources": 0, "publishers": len(facets["publisher"]), "unclassified_domains": facets["domain"]["unclassified"], "unclassified_capabilities": facets["capability"]["unclassified"]})
+    raw_count = len(rows) + len(organisation)
+    counts.update({"raw_rows": raw_count, "records": len(records), "datasets": len(records), "duplicate_rows": raw_count-len(records), "organisations": len(facets["publisher"]), "relationships": len(edges), "resources": 0, "publishers": len(facets["publisher"]), "unclassified_domains": facets["domain"]["unclassified"], "unclassified_capabilities": facets["capability"]["unclassified"]})
     warnings = ["Experimental metadata discovery; classifications are unreviewed term matches.", "Hosting accounts are not verified legal organisations or service owners.", "Missing licences and NOASSERTION do not establish reuse permission.", "Pushed dates, stars, SBOM paths and archive flags do not establish quality, security or support.", "The repository feed does not contain all guidance linked from the community resources page.", "The source fetch time and HTTP Last-Modified do not verify every upstream record was refreshed."]
     for spec in facet_specs:
         scheme={"domain":"domains","capability":"capabilities","content_type":"content_types"}.get(spec["key"])
@@ -447,7 +565,13 @@ def build(root, output, receipt, previous=None, inputs_root=None):
     write(output / "data/facets.json", facet_payload)
     overview = {"schema": "okf-large-overview.v1", "title": "Cross-government software discovery", "generated_at": observed, "counts": dict(counts), "history_coverage":history_coverage, "history_coverage_notice":coverage_text, "warnings": warnings, "facet_previews": {k: v[:15] for k,v in facet_payload.items()}, "recent_datasets": sorted(records, key=lambda r: r["timestamp"] or "", reverse=True)[:10]}
     write(output / "data/overview.json", overview)
-    write(output / "quality.json", {"grain": "unique case-insensitive GitHub repository URL", "counts": dict(counts), "duplicates": duplicates, "source_fields": dict(collections.Counter(k for row in rows for k in row)), "warnings": warnings})
+    source_rows = rows + [row for row, _ in organisation]
+    quality = {"grain": "unique case-insensitive GitHub repository URL", "counts": dict(counts), "duplicates": duplicates, "source_fields": dict(collections.Counter(k for row in source_rows for k in row)), "warnings": warnings}
+    if org_receipt:
+        quality[ORGANISATION_SUPPLEMENT] = {"source": org_receipt, "rows": len(organisation),
+                                           "added": len(unique) - len(community),
+                                           "shared": len(community) + len(organisation) - len(unique)}
+    write(output / "quality.json", quality)
     previous_map = previous or {}
     current_map = {r["id"]: digest({k:v for k,v in r.items() if k not in ("provenance", "source_rows")}) for r in records}
     # Changes compare normalised records with the prior successfully admitted snapshot.
@@ -472,7 +596,12 @@ def build(root, output, receipt, previous=None, inputs_root=None):
     descriptor["entrypoints"].update(presentation="data/presentation.json",facet_definitions="data/facet-definitions.json")
     descriptor["extensions"]={**descriptor.get("extensions", {}), "okf-explorer-presentation.v1":{"mode":"external","entrypoint":"presentation"}}
     write(output/"okf-explorer.json",descriptor)
-    (output / "index.md").write_text('---\nokf_version: "0.3"\n---\n# Experimental cross-government software OKF+\n\n'+f'{len(records):,} distinct repositories from {len(facets["publisher"])} hosting accounts.\n\n'+"\n".join("- "+w for w in warnings)+"\n\n[Typed OKF core concepts](okf-core-explorer.json) · [Core taxonomy question and visual source trail](walkthrough/core-taxonomy.html) · [Notification software evidence walkthrough](walkthrough/notification-software.html) · [Domains and tasks](concepts/index.md) · [Source quality](quality.json) · [Semantic graph](semantic/manifest.json)\n")
+    walkthrough = None
+    if set(notification_walkthrough.TARGETS) <= {record["name"] for record in records}:
+        walkthrough = notification_walkthrough.generate(output, records, inputs_root,
+                                                         source_receipt=receipt, pinned=bool(pinned_input_set))
+    walkthrough_link = ' · [Notification software evidence walkthrough](walkthrough/notification-software.html)' if walkthrough else ''
+    (output / "index.md").write_text('---\nokf_version: "0.3"\n---\n# Experimental cross-government software OKF+\n\n'+f'{len(records):,} distinct repositories from {len(facets["publisher"])} hosting accounts.\n\n'+"\n".join("- "+w for w in warnings)+"\n\n[Typed OKF core concepts](okf-core-explorer.json) · [Core taxonomy question and visual source trail](walkthrough/core-taxonomy.html)"+walkthrough_link+" · [Domains and tasks](concepts/index.md) · [Source quality](quality.json) · [Semantic graph](semantic/manifest.json)\n")
     links = []
     core_documents = []
     (output / "source").mkdir(exist_ok=True)
@@ -502,10 +631,6 @@ def build(root, output, receipt, previous=None, inputs_root=None):
         tomllib.loads((root / 'pyproject.toml').read_text())['project']['version'], receipt['sha256'])
     write(output / "okf-core-explorer.json", core_descriptor)
     core_taxonomy_walkthrough = core_walkthrough.generate(output, core_descriptor)
-    walkthrough = None
-    if all(identity.casefold() in {record['name'].casefold() for record in records}
-           for identity in notification_walkthrough.TARGETS) and (inputs_root / 'source/current.json').exists():
-        walkthrough = notification_walkthrough.generate(output, records, inputs_root)
     descriptor['entrypoints']['okf_core_reader'] = 'okf-core-explorer.json'
     descriptor['entrypoints']['core_taxonomy_walkthrough'] = core_taxonomy_walkthrough['path']
     if walkthrough:
@@ -649,10 +774,18 @@ def fetch(root):
         if response.geturl()!=cfg["source_url"]:raise ValueError("Source redirect requires review")
         raw=response.read(cfg["max_bytes"]+1)
         if len(raw)>cfg["max_bytes"]:raise ValueError("Source exceeds size limit")
-        unique,_=validate_source(json.loads(raw))
-        if len(unique)<cfg["minimum_records"]:raise ValueError("Source unexpectedly small")
+        community, _ = validate_source(json.loads(raw))
+        if len(community) < cfg["minimum_records"]:
+            raise ValueError("Source unexpectedly small")
+        old_receipt = load_receipt(root) if (root/"source/current.json").exists() else {}
+        supplements = dict(old_receipt.get("supplements", {}))
+        organisation = []
+        if cfg.get("github_organisation"):
+            organisation, org_receipt, org_raw = fetch_organisation_inventory(root, cfg, supplements.get(ORGANISATION_SUPPLEMENT))
+            supplements[ORGANISATION_SUPPLEMENT] = org_receipt
+        unique = combine_inventory(community, organisation)
         previous=read(root/"generated/record-hashes.json") if (root/"generated/record-hashes.json").exists() else {}
-        removed=set(previous)-{iri("repository",r['owner']+'/'+r['name']) for r,_ in unique}
+        removed=set(previous)-{iri("repository",r['owner']+'/'+r['name']) for r, _, _ in unique}
         if previous and len(removed)/len(previous)>cfg["maximum_removal_fraction"]:raise ValueError("Large removal requires curator review; current build retained")
         checksum=digest(raw)
         path=f"source/snapshots/{checksum}.json"
@@ -660,8 +793,8 @@ def fetch(root):
         if dest.exists() and dest.read_bytes()!=raw:raise ValueError("Snapshot identity collision")
         dest.write_bytes(raw)
         receipt={"path":path,"sha256":checksum,"bytes":len(raw),"url":cfg["source_url"],"retrieved_at":now(),"last_modified":response.headers.get("Last-Modified"),"etag":response.headers.get("ETag")}
-        if (root/"source/current.json").exists() and load_receipt(root)["sha256"]==checksum:
-            receipt=load_receipt(root)
+        if old_receipt.get("sha256") == checksum:
+            receipt = old_receipt
             previous=read(root/receipt["baseline_path"]) if receipt.get("baseline_path") else {}
         else:
             receipt["baseline_path"]=f"source/baselines/{checksum}.json"
@@ -671,8 +804,15 @@ def fetch(root):
             summary=read(root/'generated/record-summary.json');summary_hash=digest(summary);path=f'source/baselines/{summary_hash}.summaries.json';write(root/path,summary)
             receipt['baseline_summary']={'path':path,'sha256':summary_hash}
         if cfg.get("sbom_quality_url"):
-            old=load_receipt(root).get("supplements",{}).get("sbom-quality") if (root/"source/current.json").exists() else None
-            receipt["supplements"]={"sbom-quality":fetch_quality(root,cfg,old)}
+            supplements["sbom-quality"] = fetch_quality(root, cfg, supplements.get("sbom-quality"))
+        if cfg.get("github_organisation"):
+            org_path = root / org_receipt["path"]
+            org_path.parent.mkdir(parents=True, exist_ok=True)
+            if org_path.exists() and org_path.read_bytes() != org_raw:
+                raise ValueError("GitHub organisation snapshot identity collision")
+            org_path.write_bytes(org_raw)
+        if supplements:
+            receipt["supplements"] = supplements
         promote(root,receipt,previous)
         write(root/"source/last-check.json",{"checked_at":now(),"source_sha256":checksum,"result":"validated-and-promoted"})
         return {"source_sha256":checksum,"records":len(unique),"refreshed":True}

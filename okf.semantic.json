@@ -16,6 +16,7 @@
     "authoritative_inputs": [
       "source/current.json",
       "source/snapshots/*.json",
+      "source/github-organisations/*.json",
       "source/published-inputs-2026-10-29.json",
       "source/history/index.json",
       "source/history/observations/*.json",

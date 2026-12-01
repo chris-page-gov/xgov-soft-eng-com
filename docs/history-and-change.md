@@ -37,7 +37,9 @@ an atomic observation; that limitation is recorded.
 
 ## Full-catalogue collection and refresh
 
-The hourly history Action remains enabled and targets the complete current feed.
+The hourly history Action targets the community feed and the public
+`gds-dtx` supplement. Each observation records the digest of its repository's
+metadata source.
 It is independent of the paused daily catalogue publication schedule. Use the
 [on-demand controls](operations.md#pause-and-run-on-demand) for an extra bounded
 checkpoint. GitHub can delay or drop scheduled events; inspect actual runs and

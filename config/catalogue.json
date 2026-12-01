@@ -3,6 +3,7 @@
   "source_url": "https://www.uk-x-gov-software-community.org.uk/xgov-opensource-repo-scraper/repos.json",
   "source_repository": "https://github.com/uk-x-gov-software-community/xgov-opensource-repo-scraper",
   "source_licence": "https://github.com/uk-x-gov-software-community/xgov-opensource-repo-scraper/blob/master/LICENSE",
+  "github_organisation": "gds-dtx",
   "max_bytes": 100000000,
   "timeout_seconds": 60,
   "minimum_records": 1000,

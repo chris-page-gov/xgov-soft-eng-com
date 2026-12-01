@@ -109,10 +109,33 @@ def verify(data,archive_hash,archive_bytes,checksums=None):
     require(len(records)==descriptor['counts']['records'],'Descriptor record count differs')
     require(len({row['id'] for row in records})==len(records),'Duplicate record identities')
     feed=document(source['path']);feed_index={row['url'].casefold():row for row in feed}
-    require(len(feed_index)==len(records),'Runtime records differ from complete source inventory')
+    org_receipt = source.get('supplements', {}).get('github-organisation')
+    org_index = {}
+    if org_receipt:
+        org_rows = document(org_receipt['path'])
+        org_index = {row['url'].casefold(): (position, row) for position, row in enumerate(org_rows)}
+        require(len(org_index) == len(org_rows) and all(row.get('visibility') == 'public' for row in org_rows)
+                and len(data[PREFIX+org_receipt['path']]) == org_receipt['bytes'],
+                'GitHub organisation source contains duplicate or non-public rows, or differs from its byte binding')
+    source_urls = set(feed_index) | set(org_index)
+    require(len(source_urls) == len(records) and source_urls == {row['url'].casefold() for row in records},
+            'Runtime records differ from complete source inventory')
     for record in records:
-        original=feed_index[record['url'].casefold()]
-        require(record['source_metrics']=={key:original[key] for key in ('stargazersCount','forksCount','openIssuesCount')},'Runtime source metrics differ')
+        key = record['url'].casefold()
+        if key in feed_index:
+            original = feed_index[key]
+            open_work_field = 'openIssuesCount'
+        else:
+            position, original = org_index[key]
+            provenance = record.get('provenance', {})
+            require(record.get('source_rows') == [position]
+                    and provenance.get('source_sha256') == org_receipt['sha256']
+                    and provenance.get('source_artifact') == org_receipt['path']
+                    and provenance.get('source_url') == org_receipt['url']
+                    and provenance.get('observed_at') == org_receipt['retrieved_at'],
+                    'GitHub organisation record provenance differs from its frozen row')
+            open_work_field = 'openIssuesAndPullRequestsCount'
+        require(record['source_metrics']=={field:original[field] for field in ('stargazersCount','forksCount',open_work_field)},'Runtime source metrics differ')
     checks.append(CASE_IDS[2])
 
     core_path=descriptor.get('entrypoints',{}).get('okf_core_reader')
@@ -220,7 +243,7 @@ def verify(data,archive_hash,archive_bytes,checksums=None):
         require(evidence.get('extraction_note','').find('not represented as a byte slice')>=0,'Walkthrough does not qualify its extracted-row digest as a derived hash')
         checks.append(CASE_IDS[12])
     else:
-        untested.append('notification walkthrough applies only to the pinned 29 October publication source set')
+        untested.append('historical notification comparison applies to the pinned 29 October publication source set')
     specs=generated('data/facet-definitions.json')['facets'];facets=generated('data/facets.json');search=generated('data/search/manifest.json');indexes={}
     for spec in specs:
         wanted=collections.defaultdict(list)
