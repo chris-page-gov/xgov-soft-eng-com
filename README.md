@@ -6,7 +6,9 @@ okf_version: "0.3"
 Use this experimental bundle to ask an AI about UK public-sector software:
 find useful repositories, follow evidence-linked relationships, and explore
 reported contributor history. It uses the community's
-[public repository feed](https://www.uk-x-gov-software-community.org.uk/xgov-opensource-repo-scraper/repos.json).
+[public repository feed](https://www.uk-x-gov-software-community.org.uk/xgov-opensource-repo-scraper/repos.json)
+and supplements it with public repositories from
+[Government Digital Service - Digital Transformation](https://github.com/gds-dtx).
 
 **This is an experiment, not an official catalogue or security assessment.**
 Suggested classifications are unreviewed. Missing history is not zero activity,
@@ -111,6 +113,7 @@ uv run --locked python scripts/catalogue.py \
 uv run --locked python scripts/catalogue.py search "accessibility" --archived false
 uv run --locked python scripts/catalogue.py search --domain health --language Python
 uv run --locked python scripts/catalogue.py search --organisation alphagov --licence MIT
+uv run --locked python scripts/catalogue.py search --organisation gds-dtx --limit 100
 uv run --locked python scripts/catalogue.py search --sbom present --is-fork unknown
 uv run --locked python scripts/catalogue.py search "notification" --source-only --json
 uv run --locked python scripts/catalogue.py facets --facet content_type

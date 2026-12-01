@@ -8,6 +8,11 @@ daily dataset snapshots have separate identifiers.
 
 ### Added
 
+- Include public `gds-dtx` repositories in catalogue search and contributor
+  history through a separately dated and checksummed GitHub metadata source.
+  The first capture contains 35 repositories, including archived repositories
+  and a fork.
+
 - An OKF core 0.3 taxonomy projection with all 47 typed Markdown concepts,
   complete source-bound frontmatter and body, explicit stable semantic routes,
   and a separate source-backed metadata extension graph.
@@ -108,6 +113,10 @@ daily dataset snapshots have separate identifiers.
   contributor-history schedules remain unchanged.
 
 ### Fixed
+
+- Bind the Notify walkthrough in a refreshed catalogue to that build's
+  candidate source receipt. Keep the historical comparison and archive citation
+  in reproductions of the pinned 29 October source.
 
 - Open the compact notifications concept and all three worked metadata records
   directly in Explorer from their respective visual walkthroughs.

@@ -1,6 +1,6 @@
 {
   "schema": "okf-repository-publication-contract.v1",
-  "modified": "2026-11-23",
+  "modified": "2026-12-01",
   "locale": "en-GB",
   "time_zone": "Europe/London",
   "repository": {
@@ -74,6 +74,67 @@
       ],
       "limitations": [
         "Not all community guidance is in this feed."
+      ]
+    },
+    {
+      "id": "public-github-organisation",
+      "label": "Public repositories from Government Digital Service - Digital Transformation",
+      "description": "A separately dated, checksummed projection of the public gds-dtx repository listing.",
+      "kind": "api",
+      "paths": [
+        "source/github-organisations/*.json"
+      ],
+      "formats": [
+        "application/json"
+      ],
+      "origin": "acquired",
+      "authority": "external-reference",
+      "snapshot_policy": "content-addressed",
+      "inventory": {
+        "method": "content-addressed-manifest",
+        "manifest_path": "source/current.json",
+        "identity": [
+          "relative-path",
+          "sha256",
+          "source-identifier",
+          "observed-at"
+        ]
+      },
+      "rights": {
+        "status": "mixed",
+        "evidence": [
+          "https://docs.github.com/en/site-policy/github-terms/github-terms-of-service",
+          "https://github.com/chris-page-gov/xgov-soft-eng-com/blob/main/LICENSE_DECISIONS.md"
+        ]
+      },
+      "sensitivity": {
+        "status": "potentially-sensitive",
+        "assessment": "The intake retains only selected public repository metadata. Repository descriptions may contain source-reported names.",
+        "evidence": [
+          "https://github.com/chris-page-gov/xgov-soft-eng-com/blob/main/source/README.md"
+        ]
+      },
+      "extraction": {
+        "mode": "versioned-adapter",
+        "network_access": "separate-authorised-step",
+        "command_ids": [
+          "refresh",
+          "history"
+        ],
+        "limitations": [
+          "Public organisation listing with bounded pagination and no credential.",
+          "No repository contents or SBOMs are acquired."
+        ]
+      },
+      "invalidates": [
+        "source",
+        "semantic",
+        "runtime",
+        "documentation"
+      ],
+      "limitations": [
+        "GitHub metadata and licence identifiers are source-reported.",
+        "The community feed takes precedence for shared repository URLs."
       ]
     },
     {

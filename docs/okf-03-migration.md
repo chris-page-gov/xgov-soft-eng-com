@@ -105,6 +105,10 @@ with a particular service, currently maintained, or permitted for a proposed
 deployment. Users must inspect authoritative licences and source code through
 their own reviewed process.
 
+Current refreshes render the same three repository cards from the candidate's
+own community snapshot and history observations. The pinned comparison and
+its historical archive citation apply to the reproduced 29 October inputs.
+
 Long source archive and digest values wrap inside the source-trail panel on
 narrow screens so they remain readable without expanding the mobile page
 beyond its viewport width.

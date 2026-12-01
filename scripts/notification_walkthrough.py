@@ -15,12 +15,13 @@ TARGETS = (
 )
 
 
-def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
+def generate(output: Path, records: list[dict], inputs_root: Path, *, source_receipt=None, pinned=True) -> dict:
     output = Path(output)
     inputs_root = Path(inputs_root)
     rows = {record['name'].casefold(): record for record in records}
     selected = []
-    source_receipt = json.loads((inputs_root / 'source/current.json').read_text())
+    if source_receipt is None:
+        source_receipt = json.loads((inputs_root / 'source/current.json').read_text())
     source_path = inputs_root / source_receipt['path']
     feed = json.loads(source_path.read_text())
     if not isinstance(feed, list):
@@ -64,14 +65,20 @@ def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     evidence_payload = {
         'schema': 'xgov-notification-walkthrough-evidence.v1',
-        'source_release': 'snapshot-40941783959-1', 'source_commit': '58eb97ad52c50f9e3c869a57797a1d53e96636b4',
-        'archive_url': ARCHIVE_URL, 'archive_sha256': 'da822774bcf48c3514324cbdd8aa68b8e5231a496f7f10169b827df4a4b4e8be',
         'catalogue_source_file': source_receipt['path'], 'catalogue_source_sha256': source_receipt['sha256'],
         'catalogue_source_bytes': source_receipt['bytes'],
         'extraction_note': 'Each row is a parsed extraction from the SHA-256-pinned source JSON array. The row digest is over canonical compact JSON; it is not represented as a byte slice of the original file. The exact source file is retained in the published archive.',
         'records': extracted,
         'history_observations': observations,
     }
+    if pinned:
+        evidence_payload.update(source_release='snapshot-40941783959-1',
+                                source_commit='58eb97ad52c50f9e3c869a57797a1d53e96636b4',
+                                archive_url=ARCHIVE_URL,
+                                archive_sha256='da822774bcf48c3514324cbdd8aa68b8e5231a496f7f10169b827df4a4b4e8be')
+    else:
+        evidence_payload['source_url'] = source_receipt.get('url')
+    catalogue_label = 'Pinned 29 October catalogue' if pinned else 'This catalogue snapshot'
     def esc(value: object) -> str:
         return html.escape(str(value), quote=True)
 
@@ -116,7 +123,7 @@ def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
         '<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z"/></marker></defs>'
         '<path d="M185 197 L520 226 M520 197 L520 226 M855 197 L520 226" marker-end="url(#arrow)"/>'
         + ''.join(svg_nodes) + '<rect class="source" x="350" y="217" width="340" height="34" rx="8"/>'
-        '<text x="520" y="239" text-anchor="middle">Pinned 29 October catalogue + history observations</text></svg>'
+        f'<text x="520" y="239" text-anchor="middle">{catalogue_label} + history observations</text></svg>'
     )
     mobile_nodes = []
     for index, (identity, record, row, observation) in enumerate(selected):
@@ -141,7 +148,7 @@ def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
         + ''.join(mobile_nodes)
         + '<path d="M210 170 V198 M210 360 V388 M210 550 V578" marker-end="url(#mobile-arrow)"/>'
         + '<rect class="source" x="30" y="600" width="360" height="150" rx="12"/>'
-        + '<text x="210" y="640" text-anchor="middle">Pinned 29 October catalogue</text>'
+        + f'<text x="210" y="640" text-anchor="middle">{catalogue_label}</text>'
         + '<text x="210" y="675" text-anchor="middle">+ contributor-history observations</text>'
         + '<text x="210" y="710" text-anchor="middle">No code or SBOM is inspected</text></svg>'
     )
@@ -156,6 +163,14 @@ def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
     raw_evidence = (json.dumps(evidence_payload, ensure_ascii=False, indent=2) + '\n').encode()
     evidence_path.write_bytes(raw_evidence)
     evidence_hash = hashlib.sha256(raw_evidence).hexdigest()
+    answer = ''
+    negative_controls = ''
+    archive_link = ''
+    if pinned:
+        answer = '<p><strong>Short answer:</strong> the API record reports an MIT licence and an SBOM reference. The local and release records have different evidence gaps. The SBOM reference is not an inspected SBOM. Two contributor-history observations are provider-pending, which is not the same as zero contributors.</p>'
+        negative_controls = ('<li><code>notifications-release</code> has no reported licence and no SBOM reference in this frozen row. This is a missing-field control, not proof that a licence or SBOM does not exist elsewhere.</li>'
+                             '<li><code>notifications-local</code> also lacks a reported licence. Its SBOM field is only a reference and is not inspected here.</li>')
+        archive_link = f'; retained in the exact <a href="{ARCHIVE_URL}">published source archive</a> (SHA-256 <code>{evidence_payload["archive_sha256"]}</code>)'
     document = f'''<!doctype html>
 <html lang="en-GB"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,">
 <title>Can these Notify components be reused?</title>
@@ -165,14 +180,13 @@ def generate(output: Path, records: list[dict], inputs_root: Path) -> dict:
 <p><a href="../index.md">Back to the catalogue bundle</a></p>
 <h1>Can these Notify components be reused?</h1>
 <section class="lead"><p>Compare the three source-reported records before deciding what further review is needed. The pinned metadata supports a qualified comparison; it does not establish that any code is safe, compatible, maintained or licensed for a particular deployment.</p>
-<p><strong>Short answer:</strong> the API record reports an MIT licence and an SBOM reference. The local and release records have different evidence gaps. The SBOM reference is not an inspected SBOM. Two contributor-history observations are provider-pending, which is not the same as zero contributors.</p></section>
+{answer}</section>
 <h2>Follow the evidence</h2><picture><source media="(max-width: 600px)" srcset="notification-software-mobile.svg"><img src="notification-software.svg" alt="Three source-backed Notify records connected to their pinned catalogue and contributor-history observations"></picture><section class="records">{''.join(cards)}</section>
 <section class="caveat"><h2>Negative controls and interpretation</h2><ul>
-<li><code>notifications-release</code> has no reported licence and no SBOM reference in this frozen row. This is a missing-field control, not proof that a licence or SBOM does not exist elsewhere.</li>
-<li><code>notifications-local</code> also lacks a reported licence. Its SBOM field is only a reference and is not inspected here.</li>
+{negative_controls}
 <li>Provider-pending history observations are kept distinct from an empty successful response and from a zero contribution count.</li>
 <li>Experimental taxonomy matches are name/description suggestions, not verified capabilities.</li></ul></section>
-<section class="sources"><h2>Source trail</h2><p>Catalogue source snapshot: <code>{esc(source_receipt['path'])}</code>, SHA-256 <code>{esc(source_receipt['sha256'])}</code>; retained in the exact <a href="{ARCHIVE_URL}">published source archive</a> (SHA-256 <code>da822774bcf48c3514324cbdd8aa68b8e5231a496f7f10169b827df4a4b4e8be</code>). Each displayed record links to its source repository. Selected parsed rows and the cited history observation objects are available as <a href="evidence/notification-records.json">walkthrough evidence JSON</a> (SHA-256 <code>{evidence_hash}</code>); that file labels extracted-row hashes separately from the original source-file digest.</p><p>No source API, SBOM endpoint, catalogued code, maintainer or AI model was accessed for this walkthrough.</p></section>
+<section class="sources"><h2>Source trail</h2><p>Catalogue source snapshot: <code>{esc(source_receipt['path'])}</code>, SHA-256 <code>{esc(source_receipt['sha256'])}</code>{archive_link}. Each displayed record links to its source repository. Selected parsed rows and the cited history observation objects are available as <a href="evidence/notification-records.json">walkthrough evidence JSON</a> (SHA-256 <code>{evidence_hash}</code>); that file labels extracted-row hashes separately from the original source-file digest.</p><p>No source API, SBOM endpoint, catalogued code, maintainer or AI model was accessed to generate this walkthrough.</p></section>
 </body></html>
 '''
     target = output / 'walkthrough/notification-software.html'

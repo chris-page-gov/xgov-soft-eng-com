@@ -13,6 +13,14 @@ notice for frozen metadata and copied source evidence. Per-repository licences
 are unverified source metadata. Missing licences and NOASSERTION stay
 unresolved; public availability alone does not establish reuse permission.
 
+The `gds-dtx` supplement uses the credential-free, public-only
+[GitHub REST organisation listing](https://docs.github.com/en/rest/repos/repos#list-organization-repositories)
+under the [GitHub Terms of Service](https://docs.github.com/en/site-policy/github-terms/github-terms-of-service).
+It retains a limited set of public catalogue fields for identification,
+attribution and discovery, including the public description and reported
+licence identifier. The intake excludes repository contents, account profiles,
+issue text and SBOMs. Preserve the GitHub API and repository links as sources.
+
 The separately scoped `public-sbom-data-analysis` mode may read SBOM documents
 already published at public URLs and match their package data locally. This
 operational scope does not itself grant copyright or other reuse rights, and

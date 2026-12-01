@@ -1,13 +1,20 @@
 # Build, refresh and recover
 
 Use uv run --locked python scripts/catalogue.py build for an offline build.
-Use refresh for an explicit download of the configured public HTTPS feed.
+Use refresh for an explicit download of the community HTTPS feed and the
+configured public GitHub organisation inventory.
 No credential or model API is needed for catalogue acquisition or generation.
 
 Refresh rejects unsafe identities/types/paths, conflicting duplicates,
 responses over 100 MB, fewer than 1,000 records, and removal of more than 20%
 of previously admitted identities. These are operational tripwires, not
 statistical guarantees. Review legitimate changes before adjusting them.
+
+The organisation adapter requests public metadata only, with at most ten
+100-record pages and 5 MB per page. It rejects duplicate or unexpected
+identities and a loss of more than 20% of the prior organisation's identities.
+The checked-in GitHub snapshot provides the initial reference for each clean
+runner. Each refresh validates the combined inventory before promotion.
 
 A candidate is built and checked in .build/ before directory promotion.
 Ordinary errors restore the previous generated directory. If killed between
@@ -63,6 +70,8 @@ on history-data. The daily pack restores that branch before building. It also
 restores the preceding record summary to distinguish actual source-field changes
 from changes to derived classification or observation metadata. See
 [collection and recovery limits](history-and-change.md).
+The history worker applies the same organisation intake and records the digest
+of the metadata source used for each repository.
 The first checkpoint uses git switch --orphan in a fresh runner worktree, so
 the data branch starts empty and never stages the producer code or source feed.
 

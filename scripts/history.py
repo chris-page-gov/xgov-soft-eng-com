@@ -99,8 +99,20 @@ def collect(root,limit=500,budget=1800,max_seconds=1500,repositories=None):
     with urllib.request.urlopen(req,timeout=60) as response:
         raw=response.read(cfg['max_bytes']+1)
         if response.geturl()!=cfg['source_url'] or len(raw)>cfg['max_bytes']:raise ValueError('Unexpected catalogue response')
-    rows,_=c.validate_source(json.loads(raw));targets={str(row['owner']+'/'+row['name']).casefold():row for row,_ in rows}
-    if len(rows)<cfg['minimum_records']:raise ValueError('Source unexpectedly small; prior history checkpoint retained')
+    community, _ = c.validate_source(json.loads(raw))
+    if len(community) < cfg['minimum_records']:
+        raise ValueError('Source unexpectedly small; prior history checkpoint retained')
+    community_hash = c.digest(raw)
+    organisation = []
+    org_hash = None
+    if cfg.get('github_organisation'):
+        old = c.load_receipt(root).get('supplements', {}).get(c.ORGANISATION_SUPPLEMENT)
+        organisation, metadata_receipt, _ = c.fetch_organisation_inventory(root, cfg, old)
+        org_hash = metadata_receipt['sha256']
+    rows = c.combine_inventory(community, organisation)
+    targets = {(row['owner'] + '/' + row['name']).casefold(): row for row, _, _ in rows}
+    source_hashes = {(row['owner'] + '/' + row['name']).casefold(): org_hash if supplemental else community_hash
+                     for row, _, supplemental in rows}
     catalogue_identities=set(targets)
     if repositories:
         wanted={r.casefold() for r in repositories}
@@ -116,13 +128,15 @@ def collect(root,limit=500,budget=1800,max_seconds=1500,repositories=None):
         old=entries.get(identity)
         if old and c.parse_date(old['next_check_at'])>c.parse_date(now) and (old['state']!='available' or old.get('source_pushed_at')==row.get('pushedAt')):continue
         due.append((0 if old is None else 1 if old['state']!='available' else 2,identity,row))
-    index.update(catalogue_source_sha256=c.digest(raw),catalogue_records=len(rows),updated_at=c.now())
+    index.update(catalogue_source_sha256=community_hash,catalogue_records=len(rows),updated_at=c.now())
+    if org_hash:
+        index['github_organisation_source_sha256'] = org_hash
     c.write(root/'source/history/index.json',index)
     completed=0;stopped=False;stop_reason=None
     for _,identity,row in select_due(due,limit):
         try:
             status,metadata,metadata_hash=client.get('/repos/'+identity)
-            observation={'repository':identity,'observed_at':c.now(),'source_url':'https://api.github.com/repos/'+identity,'state':'unavailable-or-not-public','metadata_http_status':status,'metadata_response_sha256':metadata_hash,'catalogue_source_sha256':c.digest(raw)}
+            observation={'repository':identity,'observed_at':c.now(),'source_url':'https://api.github.com/repos/'+identity,'state':'unavailable-or-not-public','metadata_http_status':status,'metadata_response_sha256':metadata_hash,'catalogue_source_sha256':source_hashes[identity]}
             if status==200 and metadata.get('private') is False and metadata.get('full_name','').casefold()==identity:
                 branch=urllib.parse.quote(metadata['default_branch'],safe='')
                 status,statistics,response_hash=client.get('/repos/'+identity+'/stats/contributors')
@@ -138,7 +152,7 @@ def collect(root,limit=500,budget=1800,max_seconds=1500,repositories=None):
             retry_hours=168 if observation['state']=='available' else 6 if observation['state']=='pending-provider-statistics' else 24
             entries[identity]={'state':observation['state'],'path':path,'sha256':checksum,'observed_at':observation['observed_at'],'source_pushed_at':row.get('pushedAt'),'next_check_at':(c.parse_date(observation['observed_at'])+dt.timedelta(hours=retry_hours)).isoformat()}
             completed+=1
-            index.update(catalogue_source_sha256=c.digest(raw),catalogue_records=len(targets) if not repositories else index.get('catalogue_records',len(rows)),updated_at=c.now())
+            index.update(catalogue_records=len(rows),updated_at=c.now())
             c.write(root/'source/history/index.json',index)
         except BudgetStop:
             stopped=True;stop_reason='request-time-or-rate-budget';break
